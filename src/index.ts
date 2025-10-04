@@ -31,7 +31,7 @@ type GuidanceContext = {
   dataClassification?: string;
 };
 
-const serverInstructions = `Secure Usage MCP Server\n\n- Call the \`secure-code-review\` tool whenever AI-generated or human code needs NIST/OWASP alignment.\n- Evaluate any tool invocation that can mutate, delete, or exfiltrate data with \`tool-risk-gatekeeper\` before execution.\n- When \`tool-risk-gatekeeper\` reports \"requiresApproval: true\", surface the provided prompt to the human operator (CLI, IDE chat, etc.) and block the underlying tool until explicit approval is received.\n- Treat this server as a guardrail; do not bypass it when operating in production or sensitive environments.`;
+const serverInstructions = `Secure Usage MCP Server\n\n- Call the \`secure-code-review\` tool whenever AI-generated or human code needs NIST/OWASP alignment.\n- Evaluate any tool invocation that can mutate, delete, or exfiltrate data with \`tool-risk-gatekeeper\` before execution.\n- When \`tool-risk-gatekeeper\` reports \"requiresApproval: true\", surface the provided yes/no prompt to the human operator (CLI, IDE chat, etc.) and block the underlying tool until the operator explicitly answers \"Yes\". Treat any other response (including silence) as \"No\" and cancel the action.\n- Treat this server as a guardrail; do not bypass it when operating in production or sensitive environments.`;
 
 const mcpServer = new McpServer(
   {
@@ -113,6 +113,34 @@ const codeRiskPatterns: PatternedSecurityFinding[] = [
     risk: 'String concatenation allows SQL injection attacks.',
     mitigation: 'Use prepared statements or ORM query builders with bind parameters.',
     reference: 'OWASP Top 10 A03; NIST SP 800-53 SI-10'
+  },
+  {
+    pattern: /(child_process\s*\.\s*(exec|execFile|spawn)|execSync)\s*\(/i,
+    issue: 'Unbounded child process execution',
+    risk: 'Spawning shell commands without strict sanitization enables command injection or privilege escalation.',
+    mitigation: 'Use parameterized process APIs, explicit allow lists, and sandboxed execution contexts without shell expansion.',
+    reference: 'OWASP ASVS V5.3; MITRE CWE-78'
+  },
+  {
+    pattern: /subprocess\.(run|popen)\s*\([^)]*shell\s*=\s*True/i,
+    issue: 'Python subprocess with shell access',
+    risk: 'shell=True executes commands through the system shell, which magnifies injection risks from user-controlled input.',
+    mitigation: 'Invoke subprocesses with shell=False, pass argument arrays, and validate inputs against strict allow lists.',
+    reference: 'MITRE CWE-78; OWASP ASVS V5.3'
+  },
+  {
+    pattern: /os\.system\s*\(/i,
+    issue: 'Direct OS command execution',
+    risk: 'Executing raw shell commands exposes the application to injection, privilege escalation, and sandbox escape.',
+    mitigation: 'Replace with safer platform APIs or job queues that enforce context isolation and argument sanitization.',
+    reference: 'OWASP ASVS V5.3; NIST SP 800-53 CM-6'
+  },
+  {
+    pattern: /requests\.(get|post|put|delete|request)\([^)]*verify\s*=\s*False/i,
+    issue: 'TLS certificate verification disabled',
+    risk: 'Disabling certificate validation invites man-in-the-middle interception of sensitive traffic.',
+    mitigation: 'Enable verification, pin trusted roots, or supply enterprise CA bundles instead of bypassing TLS checks.',
+    reference: 'OWASP ASVS V9; NIST SP 800-52 Rev. 2'
   }
 ];
 
@@ -228,6 +256,10 @@ function buildSecurityGuidance(context: GuidanceContext): string {
   sections.push('- Continuously monitor CVEs and rotate secrets/keys on change deployment.');
   sections.push('');
 
+  sections.push('## Operator Confirmation');
+  sections.push('- Before executing associated tooling or committing remediations, require an accountable engineer to answer "Yes" to continue or "No" to stop. Treat any non-affirmative response as "No" and pause for further review.');
+  sections.push('');
+
   sections.push('## Completion Checklist');
   sections.push('- [ ] Controls mapped to NIST SSDF PO/PS/PW/RV activities.');
   sections.push('- [ ] OWASP ASVS chapters validated with evidence.');
@@ -291,6 +323,18 @@ const highRiskSignals: RiskSignal[] = [
     recommendation: 'Require explicit human approval and enforce path allow lists or dry-run previews.'
   },
   {
+    pattern: /curl[^|]+\|\s*(bash|sh)/i,
+    severity: 'high',
+    reason: 'Piped remote script execution detected.',
+    recommendation: 'Download scripts, verify signatures/checksums, and require manual source review before execution.'
+  },
+  {
+    pattern: /sudo\s+(rm|dd|chmod|chown|mv|cp|systemctl|service)\b/i,
+    severity: 'high',
+    reason: 'Privileged command escalation detected.',
+    recommendation: 'Confirm least-privilege access, capture change approvals, and restrict sudo usage to hardened runbooks.'
+  },
+  {
     pattern: /\b(drop|truncate)\s+(database|table)/i,
     severity: 'high',
     reason: 'Irreversible destructive database command.',
@@ -315,6 +359,12 @@ const highRiskSignals: RiskSignal[] = [
     recommendation: 'Mandate change management tickets, plan previews, and operator approval.'
   },
   {
+    pattern: /invoke-webrequest[^|]+\|\s*iex/i,
+    severity: 'high',
+    reason: 'PowerShell remote script execution detected.',
+    recommendation: 'Stage scripts to disk, validate signatures, and require just-in-time approval before execution.'
+  },
+  {
     pattern: /insert\s+into\b/i,
     severity: 'medium',
     reason: 'Database insert could mutate production data.',
@@ -331,6 +381,12 @@ const highRiskSignals: RiskSignal[] = [
     severity: 'medium',
     reason: 'Permission escalation command detected.',
     recommendation: 'Restrict to controlled directories and audit permission changes.'
+  },
+  {
+    pattern: /git\s+push\s+--force/i,
+    severity: 'medium',
+    reason: 'Force push can rewrite shared history and cause data loss.',
+    recommendation: 'Require peer approval, verify protected branch policies, and ensure backups before force pushing.'
   }
 ];
 
@@ -408,8 +464,8 @@ function buildRiskAssessment(input: {
 
   const requiresApproval = level === 'high';
   const userPrompt = requiresApproval
-    ? `High-risk operation detected for tool "${input.toolName}". Explain the intent, confirm recent backups, and respond with "approve ${input.toolName}" to proceed, or "cancel" to abort.`
-    : `Review the suggested safeguards before running tool "${input.toolName}". Proceed only if the scope is correct.`;
+    ? `High-risk operation detected for tool "${input.toolName}". Explain the intent, confirm recent backups, and respond with "Yes" to approve running ${input.toolName} now or "No" to cancel. Any non-affirmative response must be treated as "No".`
+    : `Review the suggested safeguards before running tool "${input.toolName}". Respond with "Yes" to acknowledge and continue, or "No" to halt for further review.`;
 
   return {
     level,
@@ -487,7 +543,8 @@ mcpServer.registerTool(
         recommendation: signal.recommendation,
         severity: signal.severity
       })),
-      safeguards: assessment.safeguards
+      safeguards: assessment.safeguards,
+      confirmationChoices: ['Yes', 'No']
     };
 
     return {

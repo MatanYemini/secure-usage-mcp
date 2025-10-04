@@ -44,5 +44,7 @@
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "moduleResolution": "node10",
-  }
+  },
+  "include": ["src/**/*"],
+  "exclude": ["scripts/**/*"]
 }

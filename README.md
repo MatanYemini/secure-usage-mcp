@@ -18,6 +18,72 @@ npm start
 
 The server communicates over STDIO. Integrate it with an MCP-compatible client (e.g., Claude Desktop, Cursor, or custom tooling) by referencing the compiled binary `secure-usage-mcp`.
 
+## Testing the MCP Server
+
+1. Build the server output:
+
+   ```bash
+   npm run build
+   ```
+
+2. Run the automated smoke test, which spawns the compiled server via the MCP SDK client and exercises both tools:
+
+   ```bash
+   node scripts/smokeTest.mjs
+   ```
+
+   The script prints the server instructions, a preview of the `secure-coding-governor` prompt, and structured output from the two tools. It also verifies that high-risk tooling requires an explicit **Yes/No** confirmation.
+
+3. For interactive debugging, you can also run the server manually and inspect it with the open-source [MCP Inspector](https://github.com/modelcontextprotocol/inspector):
+
+   ```bash
+   npm start # in one terminal
+   ```
+
+   Follow the Inspector README to point it at `node dist/index.js` via stdio and explore prompts/tools in a GUI.
+
+## IDE Integration
+
+### Cursor
+
+1. Open **Settings → Experimental → MCP Servers** (or edit `~/.cursor/config.json`).
+2. Register the server with a Node command that points to the compiled artifact:
+
+   ```json
+   {
+     "mcpServers": {
+       "secure-usage": {
+         "command": "/usr/local/bin/node",
+         "args": ["/absolute/path/to/secure-usage-mcp/dist/index.js"],
+         "env": {}
+       }
+     }
+   }
+   ```
+
+3. Restart Cursor. When a high-risk tool call is attempted, the chat panel will show a Yes/No confirmation. Answer **No** (or anything other than **Yes**) to halt execution.
+
+### Claude Code (Claude Desktop)
+
+1. Locate your Claude Desktop configuration (for example, `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS or `%APPDATA%/Claude/claude_desktop_config.json` on Windows).
+2. Add the server under the `mcpServers` key:
+
+   ```json
+   {
+     "mcpServers": {
+       "secure-usage": {
+         "command": "C:/Program Files/nodejs/node.exe",
+         "args": ["C:/path/to/secure-usage-mcp/dist/index.js"],
+         "env": {}
+       }
+     }
+   }
+   ```
+
+3. Save the file and relaunch Claude Code. The server’s guardrails will automatically inject the `secure-coding-governor` prompt and enforce the Yes/No approval requirement for destructive tooling.
+
+> **Note:** The server relies on explicit human confirmation. If an IDE cannot surface a Yes/No prompt, treat that as a **No** response and halt the workflow to remain compliant with the guardrail policy.
+
 ## Workflow Recommendations
 
 1. **Wrap AI code generation** by calling `secure-code-review` with the request context and candidate code. Adopt the returned mitigations before accepting any changes.
