@@ -8,10 +8,21 @@
   "bin": {
     "secure-usage-mcp": "dist/index.js"
   },
+  "files": [
+    "dist",
+    "docs",
+    "README.md",
+    "LICENSE",
+    "test-client.js"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
-    "dev": "ts-node --esm src/index.ts"
+    "dev": "ts-node --esm src/index.ts",
+    "prepare": "npm run build"
   },
   "keywords": [
     "mcp",
@@ -19,7 +30,15 @@
     "owasp",
     "nist"
   ],
-  "author": "",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/matanyemini/secure-usage-mcp.git"
+  },
+  "homepage": "https://github.com/matanyemini/secure-usage-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/matanyemini/secure-usage-mcp/issues"
+  },
+  "author": "Matan Yemini",
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.19.1",

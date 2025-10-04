@@ -10,6 +10,18 @@ This Model Context Protocol (MCP) server enforces secure-by-design guardrails fo
 
 ## Getting Started
 
+### Run with npx
+
+Install and launch the compiled server directly from npm without cloning the repository:
+
+```bash
+npx -y secure-usage-mcp@latest
+```
+
+This resolves the published package, runs the compiled binary declared in the package manifest, and exposes the MCP server over STDIO. The shebang header ensures `npx` can execute it on all major platforms.
+
+### Run from source
+
 ```bash
 npm install
 npm run build
@@ -34,7 +46,15 @@ The server communicates over STDIO. Integrate it with an MCP-compatible client (
 
    The script prints the server instructions, a preview of the `secure-coding-governor` prompt, and structured output from the two tools. It also verifies that high-risk tooling requires an explicit **Yes/No** confirmation.
 
-3. For interactive debugging, you can also run the server manually and inspect it with the open-source [MCP Inspector](https://github.com/modelcontextprotocol/inspector):
+3. For a minimal verification that focuses on risk mediation, execute the included `test-client.js` script:
+
+   ```bash
+   node test-client.js
+   ```
+
+   This script connects to the built server, prints the instructions, and runs a sample `tool-risk-gatekeeper` request to confirm high-risk detection.
+
+4. For interactive debugging, you can also run the server manually and inspect it with the open-source [MCP Inspector](https://github.com/modelcontextprotocol/inspector):
 
    ```bash
    npm start # in one terminal
@@ -47,14 +67,14 @@ The server communicates over STDIO. Integrate it with an MCP-compatible client (
 ### Cursor
 
 1. Open **Settings → Experimental → MCP Servers** (or edit `~/.cursor/config.json`).
-2. Register the server with a Node command that points to the compiled artifact:
+2. Register the server with the published npm package so Cursor can resolve it via `npx`:
 
    ```json
    {
      "mcpServers": {
        "secure-usage": {
-         "command": "/usr/local/bin/node",
-         "args": ["/absolute/path/to/secure-usage-mcp/dist/index.js"],
+         "command": "npx",
+         "args": ["-y", "secure-usage-mcp@latest"],
          "env": {}
        }
      }
@@ -89,6 +109,11 @@ The server communicates over STDIO. Integrate it with an MCP-compatible client (
 1. **Wrap AI code generation** by calling `secure-code-review` with the request context and candidate code. Adopt the returned mitigations before accepting any changes.
 2. **Guard destructive tooling** by routing every mutation command through `tool-risk-gatekeeper`. If `requiresApproval` is `true`, surface the provided `userPrompt` to the operator and block execution until they explicitly approve.
 3. **Apply the secure prompt** `secure-coding-governor` as a system/assistant message to keep large language models aligned with NIST and OWASP requirements.
+
+## Tool Reference
+
+- [`secure-code-review`](docs/secure-code-review.md) – Request/response schema, response structure, and usage tips for the secure guidance generator.
+- [`tool-risk-gatekeeper`](docs/tool-risk-gatekeeper.md) – Input parameters, output contract, and operator workflow for high-risk tooling mediation.
 
 ## Development
 
