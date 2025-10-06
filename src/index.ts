@@ -2,7 +2,7 @@
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { z } from 'zod';
+import { z, type ZodTypeAny } from 'zod';
 import { SECURITY_PROMPT } from './securityPrompt.js';
 
 type RiskLevel = 'low' | 'medium' | 'high';
@@ -31,6 +31,34 @@ type GuidanceContext = {
   language?: string;
   frameworks?: string[];
   dataClassification?: string;
+};
+
+type AgentSurface = 'ide' | 'cli' | 'vibe' | 'service' | 'other';
+
+type AgentProfile = {
+  name: string;
+  surface?: AgentSurface;
+  description?: string;
+  models?: string[];
+  plugins?: string[];
+  mcpServers?: string[];
+  capabilities?: string[];
+  remoteIndexingEnabled?: boolean;
+  sandboxed?: boolean;
+};
+
+type AgentSecurityContext = {
+  organization?: string;
+  dataClassification?: string;
+  policies?: string[];
+  agents: AgentProfile[];
+};
+
+type PluginRisk = {
+  name: string;
+  severity: RiskLevel;
+  reason: string;
+  recommendation: string;
 };
 
 const serverInstructions = `Secure Usage MCP Server\n\n- Call the \`secure-code-review\` tool whenever AI-generated or human code needs NIST/OWASP alignment.\n- Evaluate any tool invocation that can mutate, delete, or exfiltrate data with \`tool-risk-gatekeeper\` before execution.\n- When \`tool-risk-gatekeeper\` reports \"requiresApproval: true\", surface the provided yes/no prompt to the human operator (CLI, IDE chat, etc.) and block the underlying tool until the operator explicitly answers \"Yes\". Treat any other response (including silence) as \"No\" and cancel the action.\n- Treat this server as a guardrail; do not bypass it when operating in production or sensitive environments.`;
@@ -276,27 +304,249 @@ function buildSecurityGuidance(context: GuidanceContext): string {
   return sections.join('\n');
 }
 
+const highRiskPluginKeywords = [/shell/i, /root/i, /secrets?/i, /prod(uction)?/i, /deploy/i, /fs|filesystem/i];
+const mediumRiskPluginKeywords = [/http/i, /net|network/i, /db|database/i, /git/i];
+
+function evaluatePluginRisk(pluginName: string): PluginRisk {
+  const lowered = pluginName.toLowerCase();
+
+  for (const keyword of highRiskPluginKeywords) {
+    if (keyword.test(lowered)) {
+      return {
+        name: pluginName,
+        severity: 'high',
+        reason: `Plugin "${pluginName}" exposes privileged or remote execution capabilities that demand sandboxing and multi-party approval.`,
+        recommendation:
+          'Restrict usage to isolated sandboxes, require runtime allow lists, and capture operator approvals before enabling this plugin in production IDE/CLI sessions.'
+      };
+    }
+  }
+
+  for (const keyword of mediumRiskPluginKeywords) {
+    if (keyword.test(lowered)) {
+      return {
+        name: pluginName,
+        severity: 'medium',
+        reason: `Plugin "${pluginName}" interacts with remote services or source control and can mutate state if misused.`,
+        recommendation:
+          'Enable read-only defaults, enforce audit logging, and scope credentials to least-privilege service accounts. Review usage history weekly.'
+      };
+    }
+  }
+
+  return {
+    name: pluginName,
+    severity: 'low',
+    reason: `Plugin "${pluginName}" has no obvious destructive capabilities but still requires baseline monitoring.`,
+    recommendation: 'Catalog this plugin, document approved use cases, and re-evaluate whenever permissions change.'
+  };
+}
+
+function buildAgentHardeningPlan(context: AgentSecurityContext): string {
+  const lines: string[] = [];
+
+  lines.push('# AI Developer Endpoint Hardening Plan');
+  lines.push('');
+  if (context.organization) {
+    lines.push(`**Organization:** ${context.organization}`);
+  }
+  if (context.dataClassification) {
+    lines.push(`**Data classification:** ${context.dataClassification}`);
+  }
+  lines.push(`**Agents covered:** ${context.agents.length}`);
+  lines.push('');
+
+  lines.push('## Core Objectives');
+  lines.push('- Enable developer velocity while enforcing zero-trust controls over AI co-pilots and vibe coding agents.');
+  lines.push('- Provide full visibility into agent configurations, models, and plugin inventories.');
+  lines.push('- Apply out-of-the-box hardening across IDE, CLI, and autonomous vibe agents, including sandbox enforcement and remote indexing restrictions.');
+  lines.push('- Ensure MCP access is restricted away from secrets, production environments, and other sensitive stores unless explicitly approved.');
+  lines.push('- Continuously monitor and respond to AI agent actions to detect malicious or accidental destructive operations.');
+  lines.push('');
+
+  lines.push('## Baseline Enforcement');
+  lines.push('- Require signed configuration bundles for IDE/CLI and vibe agent deployments.');
+  lines.push('- Disable remote indexing and telemetry export by default; opt-in only with DPO-approved justifications.');
+  lines.push('- Mandate sandbox execution (VM/container) with egress controls for any agent capable of code execution.');
+  lines.push('- Instrument reasoning-level guardrails: inject secure prompts (e.g., `secure-coding-governor`) and monitor chain-of-thought for policy violations.');
+  lines.push('- Integrate with centralized secret managers; deny MCP requests to sensitive namespaces without explicit entitlement checks.');
+  lines.push('- Forward agent audit logs to SIEM/UEBA platforms for anomaly detection and incident response.');
+  lines.push('');
+
+  if (context.policies?.length) {
+    lines.push('## Referenced Policies');
+    for (const policy of context.policies) {
+      lines.push(`- ${policy}`);
+    }
+    lines.push('');
+  }
+
+  lines.push('## Agent-Specific Controls');
+  for (const agent of context.agents) {
+    lines.push(`### ${agent.name}`);
+    if (agent.surface) {
+      lines.push(`- **Surface:** ${agent.surface.toUpperCase()}`);
+    }
+    if (agent.description) {
+      lines.push(`- **Summary:** ${agent.description}`);
+    }
+
+    const runtimeControls: string[] = [];
+    runtimeControls.push(agent.sandboxed ? 'Sandbox confirmed; ensure nested virtualization is disabled.' : 'Place agent inside a dedicated sandbox with ephemeral credentials.');
+    runtimeControls.push(
+      agent.remoteIndexingEnabled === false
+        ? 'Remote indexing disabled; retain local cache only with disk encryption.'
+        : 'Disable remote indexing/features that export source to vendor clouds unless legal and security sign-off exists.'
+    );
+    runtimeControls.push('Inject guardrail prompts enforcing SSDF/OWASP alignment and track guardrail coverage metrics.');
+    runtimeControls.push('Enable session recording of commands/API calls with tamper-evident storage.');
+
+    lines.push('- **Runtime controls:**');
+    for (const control of runtimeControls) {
+      lines.push(`  - ${control}`);
+    }
+
+    const pluginRisks: PluginRisk[] = [];
+    const inventory: string[] = [];
+    if (agent.plugins?.length) {
+      for (const plugin of agent.plugins) {
+        inventory.push(plugin);
+        pluginRisks.push(evaluatePluginRisk(plugin));
+      }
+    }
+    if (agent.mcpServers?.length) {
+      for (const server of agent.mcpServers) {
+        inventory.push(`MCP:${server}`);
+        pluginRisks.push(evaluatePluginRisk(server));
+      }
+    }
+
+    if (inventory.length > 0) {
+      lines.push('- **Plugin & MCP inventory:**');
+      for (const item of inventory) {
+        lines.push(`  - ${item}`);
+      }
+    } else {
+      lines.push('- **Plugin & MCP inventory:** None declared. Require quarterly attestations.');
+    }
+
+    if (agent.models?.length) {
+      lines.push(`- **Models in use:** ${agent.models.join(', ')}`);
+      lines.push('  - Ensure model entitlements align with data classification and track prompt/token usage for cost anomalies.');
+    }
+
+    if (agent.capabilities?.length) {
+      lines.push(`- **Capabilities:** ${agent.capabilities.join(', ')}`);
+      lines.push('  - Map capabilities to least-privilege roles; disable file system or network write operations unless justified.');
+    }
+
+    if (pluginRisks.length > 0) {
+      lines.push('- **Risk assessment:**');
+      for (const risk of pluginRisks) {
+        lines.push(`  - (${risk.severity.toUpperCase()}) ${risk.reason} ${risk.recommendation}`);
+      }
+    }
+
+    lines.push('- **Monitoring:** Deploy behavioral analytics tuned for malicious code execution (e.g., repeated `rm -rf`, shell piping, credential scraping). Trigger auto-containment on detection.');
+    lines.push('- **Response workflow:** Establish runbooks for credential rotation, sandbox reset, and MCP access revocation when anomalies occur.');
+    lines.push('');
+  }
+
+  lines.push('## Vibe Coding Agent Guardrails');
+  lines.push('- Embed reasoning hooks that require agents to justify every privileged action and cross-check against organizational policies.');
+  lines.push('- Force human-in-the-loop checkpoints for production pushes, infrastructure changes, and data exfiltration pathways.');
+  lines.push('- Provide synthetic adversarial prompts during staging to validate that guardrails withstand jailbreak attempts.');
+  lines.push('- Use MCP policy modules to mask secrets and redact sensitive responses before they leave the sandbox.');
+  lines.push('- Correlate vibe agent activity with IDE/CLI telemetry to detect blended attacks across collaboration surfaces.');
+  lines.push('');
+
+  lines.push('## Continuous Compliance');
+  lines.push('- Track configuration drift via nightly compliance scans; auto-remediate deviations.');
+  lines.push('- Align all evidence to NIST SSDF PO/PS/PW/RV, SOC 2 CC series, and ISO 27001 Annex A controls.');
+  lines.push('- Review plugin/model catalogs quarterly with vendor risk assessments and SBOM updates.');
+  lines.push('- Simulate incident response for agent compromise scenarios at least twice annually.');
+  lines.push('');
+
+  lines.push('---');
+  lines.push('Apply this plan before enabling new agents or plugins. Pair with `tool-risk-gatekeeper` to enforce runtime approvals.');
+
+  return lines.join('\n');
+}
+
+const secureCodeReviewInputSchema: Record<string, ZodTypeAny> = {
+  request: z.string().describe('The feature request or code-generation prompt requiring secure guardrails.'),
+  code: z.string().describe('Optional code snippet to review for security anti-patterns.').optional(),
+  language: z.string().describe('Primary programming language involved.').optional(),
+  frameworks: z
+    .array(z.string())
+    .describe('Relevant frameworks or platforms (e.g., Express, Spring Boot).')
+    .optional(),
+  dataClassification: z
+    .string()
+    .describe('Optional data classification (e.g., PII, PCI, HIPAA) to tighten requirements.')
+    .optional()
+};
+
+const agentConfigurationInputSchema: Record<string, ZodTypeAny> = {
+  organization: z.string().describe('Optional organization or business unit name.').optional(),
+  dataClassification: z
+    .string()
+    .describe('Highest data classification the agents may access (e.g., PII, PCI, HIPAA).')
+    .optional(),
+  policies: z
+    .array(z.string())
+    .describe('List of internal policies, standards, or control catalogs to align with.')
+    .optional(),
+  agents: z
+    .array(
+      z.object({
+        name: z.string().describe('Name of the IDE/CLI/vibe agent.'),
+        surface: z
+          .enum(['ide', 'cli', 'vibe', 'service', 'other'])
+          .describe('Where the agent primarily operates.')
+          .optional(),
+        description: z.string().describe('Short description of the agent role.').optional(),
+        models: z.array(z.string()).describe('Models the agent can invoke.').optional(),
+        plugins: z.array(z.string()).describe('Plugins/extensions the agent can access.').optional(),
+        mcpServers: z.array(z.string()).describe('MCP servers registered to the agent.').optional(),
+        capabilities: z.array(z.string()).describe('Important capabilities (e.g., shell, git, prod-db).').optional(),
+        remoteIndexingEnabled: z
+          .boolean()
+          .describe('Whether remote indexing or code syncing is enabled.')
+          .optional(),
+        sandboxed: z
+          .boolean()
+          .describe('Whether the agent already runs in an isolated sandbox.').optional()
+      })
+    )
+    .min(1)
+    .describe('Inventory of agents requiring hardening guidance.')
+};
+
+const toolRiskGatekeeperInputSchema: Record<string, ZodTypeAny> = {
+  toolName: z.string().describe('Name of the tool that will be executed.'),
+  action: z.string().describe('Short description of the requested action.').optional(),
+  command: z.string().describe('Exact command or mutation that will be performed, if known.').optional(),
+  capability: z.string().describe('Associated capability or permission required.').optional(),
+  description: z.string().describe('Additional free-form context for the operation.').optional(),
+  targetResource: z.string().describe('Identifier of the resource that may be changed or deleted.').optional()
+};
+
 mcpServer.registerTool(
   'secure-code-review',
   {
     title: 'NIST & OWASP-aligned secure coding guidance',
     description:
       'Generate a prescriptive secure development plan, checklist, and mitigations for AI-generated code with explicit mapping to NIST SSDF and OWASP ASVS controls.',
-    inputSchema: {
-      request: z.string().describe('The feature request or code-generation prompt requiring secure guardrails.'),
-      code: z.string().describe('Optional code snippet to review for security anti-patterns.').optional(),
-      language: z.string().describe('Primary programming language involved.').optional(),
-      frameworks: z
-        .array(z.string())
-        .describe('Relevant frameworks or platforms (e.g., Express, Spring Boot).')
-        .optional(),
-      dataClassification: z
-        .string()
-        .describe('Optional data classification (e.g., PII, PCI, HIPAA) to tighten requirements.')
-        .optional()
-    }
+    inputSchema: secureCodeReviewInputSchema as any
   },
-  async ({ request, code, language, frameworks, dataClassification }) => {
+  (async ({ request, code, language, frameworks, dataClassification }: {
+    request: string;
+    code?: string;
+    language?: string;
+    frameworks?: string[];
+    dataClassification?: string;
+  }) => {
     const context: GuidanceContext = {
       request,
       ...(code ? { code } : {}),
@@ -314,7 +564,40 @@ mcpServer.registerTool(
         }
       ]
     };
-  }
+  }) as any
+);
+
+mcpServer.registerTool(
+  'agent-configuration-hardener',
+  {
+    title: 'Lock down IDE/CLI and vibe coding agents',
+    description:
+      'Generate an endpoint hardening plan covering IDE, CLI, and vibe coding agents, including sandboxing, remote indexing controls, MCP access scoping, and plugin risk assessments.',
+    inputSchema: agentConfigurationInputSchema as any
+  },
+  (async ({ organization, dataClassification, policies, agents }: {
+    organization?: string;
+    dataClassification?: string;
+    policies?: string[];
+    agents: AgentProfile[];
+  }) => {
+    const context: AgentSecurityContext = {
+      agents,
+      ...(organization ? { organization } : {}),
+      ...(dataClassification ? { dataClassification } : {}),
+      ...(policies && policies.length ? { policies } : {})
+    };
+
+    const plan = buildAgentHardeningPlan(context);
+    return {
+      content: [
+        {
+          type: 'text',
+          text: plan
+        }
+      ]
+    };
+  }) as any
 );
 
 const highRiskSignals: RiskSignal[] = [
@@ -484,16 +767,23 @@ mcpServer.registerTool(
     title: 'Assess MCP tool call blast radius and approval requirements',
     description:
       'Evaluate planned tool invocations for destructive or high-risk actions (filesystem, infrastructure, database) and determine if explicit human approval is required before execution.',
-    inputSchema: {
-      toolName: z.string().describe('Name of the tool that will be executed.'),
-      action: z.string().describe('Short description of the requested action.').optional(),
-      command: z.string().describe('Exact command or mutation that will be performed, if known.').optional(),
-      capability: z.string().describe('Associated capability or permission required.').optional(),
-      description: z.string().describe('Additional free-form context for the operation.').optional(),
-      targetResource: z.string().describe('Identifier of the resource that may be changed or deleted.').optional()
-    }
+    inputSchema: toolRiskGatekeeperInputSchema as any
   },
-  async ({ toolName, action, command, capability, description, targetResource }) => {
+  (async ({
+    toolName,
+    action,
+    command,
+    capability,
+    description,
+    targetResource
+  }: {
+    toolName: string;
+    action?: string;
+    command?: string;
+    capability?: string;
+    description?: string;
+    targetResource?: string;
+  }) => {
     const assessmentInput = {
       toolName,
       ...(action ? { action } : {}),
@@ -561,7 +851,7 @@ mcpServer.registerTool(
         }
       ]
     };
-  }
+  }) as any
 );
 
 async function main() {
