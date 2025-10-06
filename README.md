@@ -6,6 +6,7 @@ This Model Context Protocol (MCP) server enforces secure-by-design guardrails fo
 
 - **Secure coding guidance (`secure-code-review`)** – Produces a NIST SSDF and OWASP-aligned remediation plan, stack-specific hardening tips, and verification checklist. Optional code snippets are scanned for common anti-patterns (hardcoded secrets, eval, weak crypto, etc.).
 - **High-risk tool mediation (`tool-risk-gatekeeper`)** – Evaluates planned tool executions for destructive operations (filesystem, infrastructure, database). Flags commands that require human approval and emits a ready-to-display confirmation prompt.
+- **Agent configuration hardening (`agent-configuration-hardener`)** – Builds an endpoint hardening blueprint for IDE, CLI, and vibe coding agents. Covers sandboxing, remote indexing controls, plugin/MCP inventories, reasoning guardrails, and monitoring playbooks.
 - **Reusable guardrail prompt** – Exposes the `secure-coding-governor` prompt that IDEs/agents can apply as a baseline secure coding instruction set.
 
 ## Getting Started
@@ -108,12 +109,14 @@ The server communicates over STDIO. Integrate it with an MCP-compatible client (
 
 1. **Wrap AI code generation** by calling `secure-code-review` with the request context and candidate code. Adopt the returned mitigations before accepting any changes.
 2. **Guard destructive tooling** by routing every mutation command through `tool-risk-gatekeeper`. If `requiresApproval` is `true`, surface the provided `userPrompt` to the operator and block execution until they explicitly approve.
-3. **Apply the secure prompt** `secure-coding-governor` as a system/assistant message to keep large language models aligned with NIST and OWASP requirements.
+3. **Lock down agent configurations** using `agent-configuration-hardener` before enabling new plugins, MCP servers, or vibe coding agents. Apply the per-agent runtime controls, sandbox requirements, and monitoring hooks it prescribes.
+4. **Apply the secure prompt** `secure-coding-governor` as a system/assistant message to keep large language models aligned with NIST and OWASP requirements.
 
 ## Tool Reference
 
 - [`secure-code-review`](docs/secure-code-review.md) – Request/response schema, response structure, and usage tips for the secure guidance generator.
 - [`tool-risk-gatekeeper`](docs/tool-risk-gatekeeper.md) – Input parameters, output contract, and operator workflow for high-risk tooling mediation.
+- [`agent-configuration-hardener`](docs/agent-configuration-hardener.md) – Inventory format, policy coverage, and sample outputs for IDE/CLI/vibe agent hardening.
 
 ## Development
 
