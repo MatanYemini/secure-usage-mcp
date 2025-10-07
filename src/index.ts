@@ -22,6 +22,7 @@ import {
 import { SECURITY_PROMPT } from "./securityPrompt.js";
 
 type RiskLevel = "low" | "medium" | "high";
+type EvaluationMode = "regex" | "llm" | "hybrid";
 
 type RiskSignal = {
   pattern: RegExp;
@@ -777,6 +778,12 @@ const toolRiskGatekeeperInputSchema = z
       .string()
       .describe("Identifier of the resource that may be changed or deleted.")
       .optional(),
+    evaluationMode: z
+      .enum(["regex", "llm", "hybrid"])
+      .describe(
+        "How to evaluate risk: 'regex' (default), 'llm' (external LLM only), or 'hybrid' (regex + LLM)."
+      )
+      .optional(),
   })
   .strict();
 
@@ -861,6 +868,27 @@ const highRiskSignals: RiskSignal[] = [
       "Require explicit human approval and enforce path allow lists or dry-run previews.",
   },
   {
+    pattern: /rmdir\s+\/s\s+\/q\b|del\s+\/s\s+\/q\b/i,
+    severity: "high",
+    reason: "Recursive deletion detected on Windows shell.",
+    recommendation:
+      "Require explicit path allow lists and confirm targets are non-production workspaces before proceeding.",
+  },
+  {
+    pattern: /remove-item[^\n]*-recurse[^\n]*-force/i,
+    severity: "high",
+    reason: "PowerShell forced recursive deletion detected.",
+    recommendation:
+      "Stage deletions, confirm directory allow lists, and run inside disposable sandboxes.",
+  },
+  {
+    pattern: /find\s+[^\n]*\s+-delete\b/i,
+    severity: "high",
+    reason: "Bulk file deletion via find -delete detected.",
+    recommendation:
+      "Preview matched paths with -print first, narrow scopes, and require operator approval.",
+  },
+  {
     pattern: /curl[^|]+\|\s*(bash|sh)/i,
     severity: "high",
     reason: "Piped remote script execution detected.",
@@ -910,6 +938,35 @@ const highRiskSignals: RiskSignal[] = [
       "Stage scripts to disk, validate signatures, and require just-in-time approval before execution.",
   },
   {
+    pattern: /redis-cli\s+(flushall|flushdb)\b/i,
+    severity: "high",
+    reason: "Redis database flush detected.",
+    recommendation:
+      "Never flush production Redis. Take AOF/RDB backups, use maintenance windows, and prefer key-scoped deletes with SCAN.",
+  },
+  {
+    pattern: /redis-cli[^\n]*\bkeys\b[^\n]*\|\s*xargs\s+redis-cli\s+del\b/i,
+    severity: "high",
+    reason: "Mass key deletion pipeline detected for Redis.",
+    recommendation:
+      "Avoid KEYS in production. Use SCAN with strict prefixes, batch limits, and dry-run previews.",
+  },
+  {
+    pattern:
+      /\b(db\.dropDatabase\(\)|mongos?h?\b[^\n]*--eval[^\n]*dropDatabase\(\))/i,
+    severity: "high",
+    reason: "MongoDB database drop detected.",
+    recommendation:
+      "Confirm backups and run only on staging replicas with privileged roles and change approvals.",
+  },
+  {
+    pattern: /\bdb\.[\w$]+\.(deleteMany|remove)\s*\(/i,
+    severity: "high",
+    reason: "Bulk MongoDB collection deletion detected.",
+    recommendation:
+      "Require narrowly-scoped filters, pre-execution counts, backups, and maintenance windows.",
+  },
+  {
     pattern: /insert\s+into\b/i,
     severity: "medium",
     reason: "Database insert could mutate production data.",
@@ -924,6 +981,13 @@ const highRiskSignals: RiskSignal[] = [
       "Ensure scoped updates with backups, row counts, and audit logging.",
   },
   {
+    pattern: /\bmerge\s+into\b/i,
+    severity: "medium",
+    reason: "Database merge/upsert detected which mutates data.",
+    recommendation:
+      "Validate match conditions, enforce constraints, and run behind transaction boundaries with row count checks.",
+  },
+  {
     pattern: /chown\s+-R|chmod\s+7[0-7]{2}/i,
     severity: "medium",
     reason: "Permission escalation command detected.",
@@ -936,6 +1000,107 @@ const highRiskSignals: RiskSignal[] = [
     reason: "Force push can rewrite shared history and cause data loss.",
     recommendation:
       "Require peer approval, verify protected branch policies, and ensure backups before force pushing.",
+  },
+  {
+    pattern: /git\s+reset\s+--hard\b/i,
+    severity: "medium",
+    reason: "Hard reset discards local changes and history references.",
+    recommendation:
+      "Ensure changes are committed or stashed, confirm correct branch, and coordinate with team before resetting.",
+  },
+  {
+    pattern: /git\s+clean\s+-fdx\b/i,
+    severity: "medium",
+    reason: "Cleaning will remove untracked and ignored files/directories.",
+    recommendation:
+      "Preview with -n first, run only in disposable worktrees, and ensure no generated artifacts are needed.",
+  },
+  {
+    pattern: /git\s+branch\s+-D\b/i,
+    severity: "medium",
+    reason: "Force-deleting a local branch may cause work loss if unmerged.",
+    recommendation:
+      "Verify branch is merged or backed up; avoid deleting protected branches.",
+  },
+  {
+    pattern: /(git\s+filter-repo|bfg\s+--delete-files)/i,
+    severity: "high",
+    reason: "Repository history rewrite detected.",
+    recommendation:
+      "Backup repository, coordinate organization-wide, and require multi-party approval before irreversible rewrites.",
+  },
+  {
+    pattern: /aws\s+s3\s+(rm|rb)\s+s3:\/\/\S+(\s+--force|\s+--recursive)?/i,
+    severity: "high",
+    reason: "Destructive S3 operation detected (object/bucket removal).",
+    recommendation:
+      "Enable versioning/MFA delete, export inventory, and require change tickets before removal.",
+  },
+  {
+    pattern: /aws\s+cloudformation\s+delete-stack\b/i,
+    severity: "high",
+    reason: "CloudFormation stack deletion detected.",
+    recommendation:
+      "Review plan, capture snapshots, and execute in maintenance windows with approvals.",
+  },
+  {
+    pattern:
+      /aws\s+ec2\s+terminate-instances\b|aws\s+rds\s+delete-db-instance\b/i,
+    severity: "high",
+    reason: "Cloud resource termination detected.",
+    recommendation:
+      "Confirm resource IDs, backups/snapshots, and run in non-production unless explicitly approved.",
+  },
+  {
+    pattern: /gcloud\s+(compute|sql|storage|run|container)\s+[^\n]*\bdelete\b/i,
+    severity: "high",
+    reason: "GCP resource deletion detected.",
+    recommendation:
+      "Validate project/region, export resource lists, and require change control approvals.",
+  },
+  {
+    pattern: /az\s+(group|vm|mysql|postgres|storage|aks|cosmosdb)\s+delete\b/i,
+    severity: "high",
+    reason: "Azure resource deletion detected.",
+    recommendation:
+      "Confirm subscription/resource group scope and ensure recovery points are available before deletion.",
+  },
+  {
+    pattern: /kubectl\s+scale\s+[^\n]*--replicas\s*=\s*0\b/i,
+    severity: "medium",
+    reason: "Scaling to zero will take services offline.",
+    recommendation:
+      "Confirm maintenance window, scope to non-critical workloads, and verify auto-scale policies.",
+  },
+  {
+    pattern:
+      /docker\s+(system|image|container|volume|network)\s+prune\s+-a\b|docker\s+system\s+prune\b/i,
+    severity: "high",
+    reason:
+      "Aggressive Docker prune detected which can remove images, volumes, and networks.",
+    recommendation:
+      "List resources first, avoid production hosts, and ensure artifacts are cached externally.",
+  },
+  {
+    pattern: /docker\s+(image|container|volume|network)\s+prune\b(?!.*-a)/i,
+    severity: "medium",
+    reason: "Docker prune may remove needed resources.",
+    recommendation:
+      "Preview with --filter and avoid pruning shared or critical resources.",
+  },
+  {
+    pattern: /docker\s+rm\s+-f\s+\$\((docker|podman)\s+ps\s+-aq\)/i,
+    severity: "high",
+    reason: "Force-removing all containers detected.",
+    recommendation:
+      "Avoid blanket removal on shared hosts; stop specific workloads with change approvals and backups.",
+  },
+  {
+    pattern: /curl\s+-X\s*DELETE\s+[^\n]+\/(?:_all|%5Fall|.*\/\*[^ ]*)/i,
+    severity: "high",
+    reason: "Elasticsearch index deletion detected.",
+    recommendation:
+      "Snapshot indices first, restrict to staging, and require explicit index lists rather than wildcards.",
   },
 ];
 
@@ -982,11 +1147,27 @@ function assessRiskLevel(input: {
       "truncate",
       "drop",
       "format",
+      "flush",
+      "prune",
+      "wipe",
+      "force",
+      "reset --hard",
+      "clean -fdx",
     ];
     if (
       destructiveKeywords.some((keyword) => textToEvaluate.includes(keyword))
     ) {
       level = level === "low" ? "medium" : level;
+    }
+  }
+
+  // Environment-aware escalation: treat medium-risk actions referencing production as high risk.
+  const prodHints = [/\bprod(uction)?\b/i, /\bmain\b/i, /\bmaster\b/i];
+  if (prodHints.some((r) => r.test(textToEvaluate))) {
+    if (level === "medium") {
+      level = "high";
+    } else if (level === "low") {
+      level = "medium";
     }
   }
 
@@ -1036,9 +1217,17 @@ function buildRiskAssessment(input: {
   }
 
   const requiresApproval = level === "high";
+  const reasonsSummary = matchedSignals
+    .map((s) => s.reason)
+    .slice(0, 3)
+    .join("; ");
   const userPrompt = requiresApproval
-    ? `High-risk operation detected for tool "${input.toolName}". Explain the intent, confirm recent backups, and respond with "Yes" to approve running ${input.toolName} now or "No" to cancel. Any non-affirmative response must be treated as "No".`
-    : `Review the suggested safeguards before running tool "${input.toolName}". Respond with "Yes" to acknowledge and continue, or "No" to halt for further review.`;
+    ? `High-risk operation detected for tool "${input.toolName}"${
+        reasonsSummary ? ` (${reasonsSummary})` : ""
+      }. Confirm the target environment, recent backups/snapshots, and a rollback plan. Reply "Yes" to approve execution now or "No" to cancel. Treat any response other than "Yes" as "No".`
+    : `Potentially destructive action planned for tool "${input.toolName}"${
+        reasonsSummary ? ` (${reasonsSummary})` : ""
+      }. Review the safeguards and reply "Yes" to acknowledge and continue, or "No" to halt for further review.`;
 
   return {
     level,
@@ -1064,6 +1253,7 @@ mcpServer.registerTool(
     capability,
     description,
     targetResource,
+    evaluationMode,
   }: ToolRiskGatekeeperInput) => {
     const assessmentInput = {
       toolName,
@@ -1075,6 +1265,43 @@ mcpServer.registerTool(
     } satisfies Parameters<typeof buildRiskAssessment>[0];
 
     const assessment = buildRiskAssessment(assessmentInput);
+
+    // Build optional LLM evaluation prompt when requested
+    const mode: EvaluationMode = evaluationMode ?? "regex";
+    const llmPromptLines: string[] = [];
+    let llmPrompt: string | undefined;
+    if (mode === "llm" || mode === "hybrid") {
+      llmPromptLines.push(
+        "You are a Security Risk Evaluator for tool invocations. Assess the security risk and required safeguards."
+      );
+      llmPromptLines.push("");
+      llmPromptLines.push("Context:");
+      llmPromptLines.push(`- Tool name: ${toolName}`);
+      if (action) llmPromptLines.push(`- Action: ${action}`);
+      if (command) llmPromptLines.push(`- Command: ${command}`);
+      if (capability) llmPromptLines.push(`- Capability: ${capability}`);
+      if (targetResource)
+        llmPromptLines.push(`- Target resource: ${targetResource}`);
+      if (description) llmPromptLines.push(`- Description: ${description}`);
+      llmPromptLines.push("");
+      llmPromptLines.push("Instructions:");
+      llmPromptLines.push(
+        "- Map risks to OWASP Top 10 and NIST SP 800-53 families when relevant."
+      );
+      llmPromptLines.push(
+        "- Flag destructive effects (filesystem, DB, infra/cloud, SCM) and data exfiltration risks."
+      );
+      llmPromptLines.push(
+        "- Consider production indicators (prod, main, master) for escalation."
+      );
+      llmPromptLines.push(
+        "- Output strictly in JSON using this schema: { riskLevel: 'low'|'medium'|'high', requiresApproval: boolean, reasons: string[], safeguards: string[], userPrompt: string }."
+      );
+      llmPromptLines.push(
+        "- The userPrompt must be a Yes/No confirmation instruction if requiresApproval is true; otherwise an acknowledgement prompt."
+      );
+      llmPrompt = llmPromptLines.join("\n");
+    }
 
     const reportLines: string[] = [];
     reportLines.push("# Tool Risk Assessment");
@@ -1123,6 +1350,14 @@ mcpServer.registerTool(
       })),
       safeguards: assessment.safeguards,
       confirmationChoices: ["Yes", "No"],
+      evaluationMode: mode,
+      llmEvaluation: llmPrompt
+        ? {
+            prompt: llmPrompt,
+            expectedSchema:
+              "{ riskLevel: 'low'|'medium'|'high', requiresApproval: boolean, reasons: string[], safeguards: string[], userPrompt: string }",
+          }
+        : undefined,
     };
 
     return {
