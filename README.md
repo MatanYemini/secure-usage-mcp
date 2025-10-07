@@ -37,7 +37,7 @@ The server communicates over STDIO. Integrate it with an MCP-compatible client (
 
 ### Configuration
 
-- `SECURE_USAGE_LOG_LEVEL` – Optional log level override (`debug`, `info`, `warn`, or `error`). Logs are emitted to **stderr** so the MCP protocol payloads on **stdout** remain untouched.
+- `SECURE_USAGE_LOG_LEVEL` – Optional log level override (`debug`, `info`, `warn`, or `error`). Logs are emitted to **stderr** so the MCP protocol payloads on **stdout** remain untouched..
 
 ## Testing the MCP Server
 
