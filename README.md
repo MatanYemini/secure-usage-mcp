@@ -179,6 +179,4 @@ On Windows, adjust paths accordingly, for example:
 - `npm run build` – Compile TypeScript to JavaScript (output in `dist/`).
 - `npm start` – Run the compiled server.
 
-## License
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE).
