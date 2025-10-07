@@ -1,6 +1,6 @@
 {
   "name": "secure-usage-mcp",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Model Context Protocol server for secure code guidance and high-risk tool mediation.",
   "type": "module",
   "main": "dist/index.js",
