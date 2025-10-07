@@ -1,8 +1,14 @@
 #!/usr/bin/env node
 
+import process from 'node:process';
+
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { z, type ZodTypeAny } from 'zod';
+import { z } from 'zod';
+
+import packageInfo from '../package.json' assert { type: 'json' };
+import { createLogger, formatErrorForLog, LOG_LEVEL_ENV_VARIABLE } from './logger.js';
+import { assertMinimumNodeVersion, registerGlobalErrorHandlers, registerGracefulShutdown } from './runtime.js';
 import { SECURITY_PROMPT } from './securityPrompt.js';
 
 type RiskLevel = 'low' | 'medium' | 'high';
@@ -37,20 +43,20 @@ type AgentSurface = 'ide' | 'cli' | 'vibe' | 'service' | 'other';
 
 type AgentProfile = {
   name: string;
-  surface?: AgentSurface;
-  description?: string;
-  models?: string[];
-  plugins?: string[];
-  mcpServers?: string[];
-  capabilities?: string[];
-  remoteIndexingEnabled?: boolean;
-  sandboxed?: boolean;
+  surface?: AgentSurface | undefined;
+  description?: string | undefined;
+  models?: string[] | undefined;
+  plugins?: string[] | undefined;
+  mcpServers?: string[] | undefined;
+  capabilities?: string[] | undefined;
+  remoteIndexingEnabled?: boolean | undefined;
+  sandboxed?: boolean | undefined;
 };
 
 type AgentSecurityContext = {
-  organization?: string;
-  dataClassification?: string;
-  policies?: string[];
+  organization?: string | undefined;
+  dataClassification?: string | undefined;
+  policies?: string[] | undefined;
   agents: AgentProfile[];
 };
 
@@ -61,12 +67,20 @@ type PluginRisk = {
   recommendation: string;
 };
 
+const packageMetadata = packageInfo as { name: string; version: string };
+const MINIMUM_NODE_VERSION = '18.17.0';
+const logger = createLogger(process.env[LOG_LEVEL_ENV_VARIABLE]);
+
+assertMinimumNodeVersion(MINIMUM_NODE_VERSION, logger);
+registerGlobalErrorHandlers(logger);
+logger.debug('Logger initialised.', { level: logger.level });
+
 const serverInstructions = `Secure Usage MCP Server\n\n- Call the \`secure-code-review\` tool whenever AI-generated or human code needs NIST/OWASP alignment.\n- Evaluate any tool invocation that can mutate, delete, or exfiltrate data with \`tool-risk-gatekeeper\` before execution.\n- When \`tool-risk-gatekeeper\` reports \"requiresApproval: true\", surface the provided yes/no prompt to the human operator (CLI, IDE chat, etc.) and block the underlying tool until the operator explicitly answers \"Yes\". Treat any other response (including silence) as \"No\" and cancel the action.\n- Treat this server as a guardrail; do not bypass it when operating in production or sensitive environments.`;
 
 const mcpServer = new McpServer(
   {
-    name: 'secure-usage-mcp',
-    version: '1.0.0'
+    name: packageMetadata.name,
+    version: packageMetadata.version
   },
   {
     capabilities: {
@@ -473,64 +487,76 @@ function buildAgentHardeningPlan(context: AgentSecurityContext): string {
   return lines.join('\n');
 }
 
-const secureCodeReviewInputSchema: Record<string, ZodTypeAny> = {
-  request: z.string().describe('The feature request or code-generation prompt requiring secure guardrails.'),
-  code: z.string().describe('Optional code snippet to review for security anti-patterns.').optional(),
-  language: z.string().describe('Primary programming language involved.').optional(),
-  frameworks: z
-    .array(z.string())
-    .describe('Relevant frameworks or platforms (e.g., Express, Spring Boot).')
-    .optional(),
-  dataClassification: z
-    .string()
-    .describe('Optional data classification (e.g., PII, PCI, HIPAA) to tighten requirements.')
-    .optional()
-};
+const secureCodeReviewInputSchema = z
+  .object({
+    request: z.string().describe('The feature request or code-generation prompt requiring secure guardrails.'),
+    code: z.string().describe('Optional code snippet to review for security anti-patterns.').optional(),
+    language: z.string().describe('Primary programming language involved.').optional(),
+    frameworks: z
+      .array(z.string())
+      .describe('Relevant frameworks or platforms (e.g., Express, Spring Boot).')
+      .optional(),
+    dataClassification: z
+      .string()
+      .describe('Optional data classification (e.g., PII, PCI, HIPAA) to tighten requirements.')
+      .optional()
+  })
+  .strict();
 
-const agentConfigurationInputSchema: Record<string, ZodTypeAny> = {
-  organization: z.string().describe('Optional organization or business unit name.').optional(),
-  dataClassification: z
-    .string()
-    .describe('Highest data classification the agents may access (e.g., PII, PCI, HIPAA).')
-    .optional(),
-  policies: z
-    .array(z.string())
-    .describe('List of internal policies, standards, or control catalogs to align with.')
-    .optional(),
-  agents: z
-    .array(
-      z.object({
-        name: z.string().describe('Name of the IDE/CLI/vibe agent.'),
-        surface: z
-          .enum(['ide', 'cli', 'vibe', 'service', 'other'])
-          .describe('Where the agent primarily operates.')
-          .optional(),
-        description: z.string().describe('Short description of the agent role.').optional(),
-        models: z.array(z.string()).describe('Models the agent can invoke.').optional(),
-        plugins: z.array(z.string()).describe('Plugins/extensions the agent can access.').optional(),
-        mcpServers: z.array(z.string()).describe('MCP servers registered to the agent.').optional(),
-        capabilities: z.array(z.string()).describe('Important capabilities (e.g., shell, git, prod-db).').optional(),
-        remoteIndexingEnabled: z
-          .boolean()
-          .describe('Whether remote indexing or code syncing is enabled.')
-          .optional(),
-        sandboxed: z
-          .boolean()
-          .describe('Whether the agent already runs in an isolated sandbox.').optional()
-      })
-    )
-    .min(1)
-    .describe('Inventory of agents requiring hardening guidance.')
-};
+const agentConfigurationInputSchema = z
+  .object({
+    organization: z.string().describe('Optional organization or business unit name.').optional(),
+    dataClassification: z
+      .string()
+      .describe('Highest data classification the agents may access (e.g., PII, PCI, HIPAA).')
+      .optional(),
+    policies: z
+      .array(z.string())
+      .describe('List of internal policies, standards, or control catalogs to align with.')
+      .optional(),
+    agents: z
+      .array(
+        z
+          .object({
+            name: z.string().describe('Name of the IDE/CLI/vibe agent.'),
+            surface: z
+              .enum(['ide', 'cli', 'vibe', 'service', 'other'])
+              .describe('Where the agent primarily operates.')
+              .optional(),
+            description: z.string().describe('Short description of the agent role.').optional(),
+            models: z.array(z.string()).describe('Models the agent can invoke.').optional(),
+            plugins: z.array(z.string()).describe('Plugins/extensions the agent can access.').optional(),
+            mcpServers: z.array(z.string()).describe('MCP servers registered to the agent.').optional(),
+            capabilities: z.array(z.string()).describe('Important capabilities (e.g., shell, git, prod-db).').optional(),
+            remoteIndexingEnabled: z
+              .boolean()
+              .describe('Whether remote indexing or code syncing is enabled.')
+              .optional(),
+            sandboxed: z
+              .boolean()
+              .describe('Whether the agent already runs in an isolated sandbox.').optional()
+          })
+          .strict()
+      )
+      .min(1)
+      .describe('Inventory of agents requiring hardening guidance.')
+  })
+  .strict();
 
-const toolRiskGatekeeperInputSchema: Record<string, ZodTypeAny> = {
-  toolName: z.string().describe('Name of the tool that will be executed.'),
-  action: z.string().describe('Short description of the requested action.').optional(),
-  command: z.string().describe('Exact command or mutation that will be performed, if known.').optional(),
-  capability: z.string().describe('Associated capability or permission required.').optional(),
-  description: z.string().describe('Additional free-form context for the operation.').optional(),
-  targetResource: z.string().describe('Identifier of the resource that may be changed or deleted.').optional()
-};
+const toolRiskGatekeeperInputSchema = z
+  .object({
+    toolName: z.string().describe('Name of the tool that will be executed.'),
+    action: z.string().describe('Short description of the requested action.').optional(),
+    command: z.string().describe('Exact command or mutation that will be performed, if known.').optional(),
+    capability: z.string().describe('Associated capability or permission required.').optional(),
+    description: z.string().describe('Additional free-form context for the operation.').optional(),
+    targetResource: z.string().describe('Identifier of the resource that may be changed or deleted.').optional()
+  })
+  .strict();
+
+type SecureCodeReviewInput = z.infer<typeof secureCodeReviewInputSchema>;
+type AgentConfigurationInput = z.infer<typeof agentConfigurationInputSchema>;
+type ToolRiskGatekeeperInput = z.infer<typeof toolRiskGatekeeperInputSchema>;
 
 mcpServer.registerTool(
   'secure-code-review',
@@ -538,15 +564,9 @@ mcpServer.registerTool(
     title: 'NIST & OWASP-aligned secure coding guidance',
     description:
       'Generate a prescriptive secure development plan, checklist, and mitigations for AI-generated code with explicit mapping to NIST SSDF and OWASP ASVS controls.',
-    inputSchema: secureCodeReviewInputSchema as any
+    inputSchema: secureCodeReviewInputSchema.shape
   },
-  (async ({ request, code, language, frameworks, dataClassification }: {
-    request: string;
-    code?: string;
-    language?: string;
-    frameworks?: string[];
-    dataClassification?: string;
-  }) => {
+  async ({ request, code, language, frameworks, dataClassification }: SecureCodeReviewInput) => {
     const context: GuidanceContext = {
       request,
       ...(code ? { code } : {}),
@@ -564,7 +584,7 @@ mcpServer.registerTool(
         }
       ]
     };
-  }) as any
+  }
 );
 
 mcpServer.registerTool(
@@ -573,14 +593,9 @@ mcpServer.registerTool(
     title: 'Lock down IDE/CLI and vibe coding agents',
     description:
       'Generate an endpoint hardening plan covering IDE, CLI, and vibe coding agents, including sandboxing, remote indexing controls, MCP access scoping, and plugin risk assessments.',
-    inputSchema: agentConfigurationInputSchema as any
+    inputSchema: agentConfigurationInputSchema.shape
   },
-  (async ({ organization, dataClassification, policies, agents }: {
-    organization?: string;
-    dataClassification?: string;
-    policies?: string[];
-    agents: AgentProfile[];
-  }) => {
+  async ({ organization, dataClassification, policies, agents }: AgentConfigurationInput) => {
     const context: AgentSecurityContext = {
       agents,
       ...(organization ? { organization } : {}),
@@ -597,7 +612,7 @@ mcpServer.registerTool(
         }
       ]
     };
-  }) as any
+  }
 );
 
 const highRiskSignals: RiskSignal[] = [
@@ -767,23 +782,9 @@ mcpServer.registerTool(
     title: 'Assess MCP tool call blast radius and approval requirements',
     description:
       'Evaluate planned tool invocations for destructive or high-risk actions (filesystem, infrastructure, database) and determine if explicit human approval is required before execution.',
-    inputSchema: toolRiskGatekeeperInputSchema as any
+    inputSchema: toolRiskGatekeeperInputSchema.shape
   },
-  (async ({
-    toolName,
-    action,
-    command,
-    capability,
-    description,
-    targetResource
-  }: {
-    toolName: string;
-    action?: string;
-    command?: string;
-    capability?: string;
-    description?: string;
-    targetResource?: string;
-  }) => {
+  async ({ toolName, action, command, capability, description, targetResource }: ToolRiskGatekeeperInput) => {
     const assessmentInput = {
       toolName,
       ...(action ? { action } : {}),
@@ -851,16 +852,54 @@ mcpServer.registerTool(
         }
       ]
     };
-  }) as any
+  }
 );
 
 async function main() {
+  logger.info('Bootstrapping Secure Usage MCP server.', {
+    version: packageMetadata.version,
+    logLevel: logger.level
+  });
+
   const transport = new StdioServerTransport();
+  const shutdown = registerGracefulShutdown({ transport, server: mcpServer, logger });
+
+  transport.onclose = () => {
+    if (!shutdown.isShuttingDown()) {
+      logger.info('STDIO transport closed.');
+    }
+    void shutdown();
+  };
+
+  transport.onerror = error => {
+    logger.error('STDIO transport error encountered.', { error: formatErrorForLog(error) });
+    void shutdown();
+  };
+
+  mcpServer.server.onclose = () => {
+    if (!shutdown.isShuttingDown()) {
+      logger.info('MCP server connection closed.');
+    }
+    void shutdown();
+  };
+
+  mcpServer.server.onerror = error => {
+    logger.error('MCP server error encountered.', { error: formatErrorForLog(error) });
+  };
+
+  mcpServer.server.oninitialized = () => {
+    logger.info('MCP client session initialised.');
+  };
+
   await mcpServer.connect(transport);
-  console.error('Secure Usage MCP server is running.');
+  logger.info('Secure Usage MCP server is running.', {
+    version: packageMetadata.version,
+    pid: process.pid,
+    logLevel: logger.level
+  });
 }
 
 main().catch(error => {
-  console.error('Fatal error starting Secure Usage MCP server:', error);
+  logger.error('Fatal error starting Secure Usage MCP server.', { error: formatErrorForLog(error) });
   process.exit(1);
 });
