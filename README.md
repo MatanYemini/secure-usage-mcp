@@ -132,6 +132,4 @@ The server communicates over STDIO. Integrate it with an MCP-compatible client (
 - `npm run build` – Compile TypeScript to JavaScript (output in `dist/`).
 - `npm start` – Run the compiled server.
 
-## License
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE).
