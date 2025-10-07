@@ -11,6 +11,10 @@ This Model Context Protocol (MCP) server enforces secure-by-design guardrails fo
 
 ## Getting Started
 
+### Runtime requirements
+
+- Node.js **18.17.0** or newer.
+
 ### Run with npx
 
 Install and launch the compiled server directly from npm without cloning the repository:
@@ -30,6 +34,10 @@ npm start
 ```
 
 The server communicates over STDIO. Integrate it with an MCP-compatible client (e.g., Claude Desktop, Cursor, or custom tooling) by referencing the compiled binary `secure-usage-mcp`.
+
+### Configuration
+
+- `SECURE_USAGE_LOG_LEVEL` – Optional log level override (`debug`, `info`, `warn`, or `error`). Logs are emitted to **stderr** so the MCP protocol payloads on **stdout** remain untouched.
 
 ## Testing the MCP Server
 
