@@ -6,7 +6,8 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
-    "secure-usage-mcp": "dist/index.js"
+    "secure-usage-mcp": "dist/index.js",
+    "secure-usage-gate": "dist/commandGate.js"
   },
   "files": [
     "dist",

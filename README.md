@@ -6,6 +6,7 @@ This Model Context Protocol (MCP) server enforces secure-by-design guardrails fo
 
 - **Secure coding guidance (`secure-code-review`)** – Produces a NIST SSDF and OWASP-aligned remediation plan, stack-specific hardening tips, and verification checklist. Optional code snippets are scanned for common anti-patterns (hardcoded secrets, eval, weak crypto, etc.).
 - **High-risk tool mediation (`tool-risk-gatekeeper`)** – Evaluates planned tool executions for destructive operations (filesystem, infrastructure, database). Flags commands that require human approval and emits a ready-to-display confirmation prompt.
+  - Also ships a CLI gate binary `secure-usage-gate` that classifies shell commands before running them. It can optionally consult an LLM for hybrid decisions.
 - **Agent configuration hardening (`agent-configuration-hardener`)** – Builds an endpoint hardening blueprint for IDE, CLI, and vibe coding agents. Covers sandboxing, remote indexing controls, plugin/MCP inventories, reasoning guardrails, and monitoring playbooks.
 - **Reusable guardrail prompt** – Exposes the `secure-coding-governor` prompt that IDEs/agents can apply as a baseline secure coding instruction set.
 
@@ -159,6 +160,44 @@ On Windows, adjust paths accordingly, for example:
 - If high-risk prompts aren’t shown: your client must surface the `userPrompt` and block execution until the operator answers "Yes". Treat any other response as "No".
 
 > The guardrail policy requires explicit human approval. If an IDE cannot surface a Yes/No prompt, treat that as a **No** and halt.
+
+## Shell Command Gate (Optional)
+
+Install exposes `secure-usage-gate`, which classifies and optionally blocks commands:
+
+```bash
+secure-usage-gate -- git push origin main
+secure-usage-gate -- rm -rf build/
+```
+
+Environment variables:
+
+- `SECURE_USAGE_LOG_LEVEL` – `debug|info|warn|error` (stderr).
+- `SECURE_USAGE_EVAL_MODE` – `regex|llm|hybrid` (default `regex`).
+- `SECURE_USAGE_LLM_PROVIDER` – `openai` (default).
+- `SECURE_USAGE_LLM_MODEL` – OpenAI model (default `gpt-4o-mini`).
+- `OPENAI_API_KEY` – required for `llm`/`hybrid` modes.
+- `SECURE_USAGE_GATE_EXECUTE` – set `0` to classify only (no exec).
+
+### Git pre-push hook example
+
+Create `.git/hooks/pre-push` and make it executable:
+
+```bash
+#!/bin/sh
+cmd="git push $@"
+secure-usage-gate -- "$cmd"
+```
+
+To require force-push approvals only:
+
+```bash
+#!/bin/sh
+case "$*" in
+  *"--force"*|*"-f"*) secure-usage-gate -- "git push $@" ;;
+  *) exit 0 ;;
+esac
+```
 
 ## Workflow Recommendations
 
