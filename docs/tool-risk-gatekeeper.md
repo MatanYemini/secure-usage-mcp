@@ -6,7 +6,7 @@ Evaluate a planned tool invocation for destructive side effects, human approval 
 
 Invoke it before executing shell commands, infrastructure-as-code plans, database migrations, or any tool that can mutate or destroy resources.
 
-## Input schema
+## Input schemas
 
 | Field            | Type                         | Required | Description                                                                       |
 | ---------------- | ---------------------------- | -------- | --------------------------------------------------------------------------------- |
